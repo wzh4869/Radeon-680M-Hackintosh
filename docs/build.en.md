@@ -1,6 +1,6 @@
 # Build from source
 
-These commands build candidate 23 as an x86_64 `RembrandtGfx.kext`. You need your own Tahoe **25G332 x86_64h** system cache and matching AMD yellow_carp firmware. The scripts do not install or load the driver.
+These commands build candidate 32 as an x86_64 `RembrandtGfx.kext`. You need your own Tahoe **25G332 x86_64h** system cache and matching AMD yellow_carp firmware. The scripts do not install or load the driver.
 
 ## 1. Get the repository and check tools
 
@@ -102,7 +102,7 @@ python3 scripts/build_rembrandt.py \
   --metal-function build/private/metal-input/render-writer-original.bin
 ```
 
-The first run downloads the pinned MacKernelSDK and Lilu commits from GitHub, checks archive SHA-256 values and saves them under `build/dependencies/`. It generates `command_staging.hpp` locally, then compiles and links the x86_64 kext. No previous candidate directory is required.
+The first run downloads the pinned MacKernelSDK and Lilu commits from GitHub, checks archive SHA-256 values and saves them under `build/dependencies/`. It generates `command_staging.hpp` locally, then compiles and links 19 C++ units (including `sentinel`, `vcnctl` and `vtrim`) plus `info.c`, `fw.s` and Lilu's `plugin_start.cpp` into the x86_64 kext. No previous candidate directory is required.
 
 Output:
 
@@ -122,7 +122,7 @@ python3 tests/check_export.py \
   --generated-header build/RembrandtGfx/generated/command_staging.hpp
 ```
 
-This checks the hashes of all 28 exported source files and the complete generated header, then runs the existing VCN register remapper test. The source hash check verifies the published candidate 23 snapshot; it should report differences after source edits.
+This checks the hashes of all 33 exported files and the complete generated header, then runs the existing VCN register remapper test. The source hash check verifies the published candidate 32 snapshot, including M8-PROVENANCE.md; it should report differences after source edits.
 
 To compare kernel imports with an existing candidate, rebuild with:
 
@@ -133,4 +133,4 @@ python3 scripts/build_rembrandt.py \
   --reference-binary /path/to/RembrandtGfx.kext/Contents/MacOS/RembrandtGfx
 ```
 
-`build-manifest.json` records added and removed imports. Successful compilation, hash checks and remapper tests do not establish runtime behavior on your machine or working hardware video decoding. See the [validation record](validation.en.md) for the hardware checks performed.
+`build-manifest.json` records added and removed imports. Successful compilation, hash checks and remapper tests do not establish runtime behavior on your machine or hardware video operation in every scenario. The local 4K decode acceptance does not cover encoding, 8K or other machines. See the [validation record](validation.en.md) for the hardware checks performed.

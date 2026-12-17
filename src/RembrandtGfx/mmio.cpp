@@ -188,6 +188,14 @@ void quiesceIh(const char *why) {
 static IONotifier *gPciNotifier;
 static IOPCIDevice *gGpuPci;
 static IOPCIAddressSpace gGpuSpace;
+
+uint32_t gpuPciIDForAccelerator(IOService *accelerator) {
+	for (auto provider = accelerator->getProvider(); provider; provider = provider->getProvider())
+		if (provider == gGpuPci)
+			return gGpuPci->configRead32(gGpuSpace, static_cast<UInt8>(kIOPCIConfigVendorID));
+	return 0;
+}
+
 // At publish macOS has not enabled memory decode yet: turn it on for the quiesce, then restore
 // COMMAND. If INTx is still pending afterwards, set Interrupt Disable (Apple's driver uses MSI).
 // Virtual calls only (no IOPCIFamily symbol imports); the nub was identified by its properties.

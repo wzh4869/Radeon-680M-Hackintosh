@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check candidate 23 source identity and run the existing VCN remapper test.
+"""Check candidate 32 source identity and run the existing VCN remapper test.
 
 An optional generated header is checked against the local-generation hash.
 These checks do not load a driver or test video decoding on hardware.
@@ -27,12 +27,12 @@ def main():
               for p in sorted((ROOT / 'src/RembrandtGfx').iterdir()) if p.is_file()}
     if actual != expected:
         changed = sorted(k for k in set(expected) | set(actual) if expected.get(k) != actual.get(k))
-        raise ValueError('Source differs from the exported candidate 23 snapshot: ' + ', '.join(changed))
+        raise ValueError('Source differs from the exported candidate 32 snapshot: ' + ', '.join(changed))
     print(f'PASS: {len(expected)} exported source files match source-lock.json')
     if args.generated_header:
         if digest(args.generated_header) != lock['command_staging']['generated_header_sha256']:
-            raise ValueError('Generated command staging header differs from candidate 23')
-        print('PASS: complete generated header matches candidate 23')
+            raise ValueError('Generated command staging header differs from candidate 32')
+        print('PASS: complete generated header matches candidate 32')
     build = ROOT / 'build/tests'
     build.mkdir(parents=True, exist_ok=True)
     executable = build / 'test-vcn-vm'

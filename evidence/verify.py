@@ -53,6 +53,13 @@ def main() -> None:
     require(samples == staging["offscreen_render"]["total_pixel_samples"],
             "Offscreen render sample total differs")
 
+    candidate32 = read("candidate32-20261216.json")
+    for name, expected_hash in candidate32["source_hashes"].items():
+        if name == "command_staging.hpp":
+            continue
+        digest = hashlib.sha256((ROOT.parent / "src" / "RembrandtGfx" / name).read_bytes()).hexdigest()
+        require(digest == expected_hash, f"candidate 32 source hash differs: {name}")
+
     provenance = read("tool-source-provenance.json")
     control = read("tool-control-20261111.json")
     for name, source in provenance["tools"].items():
@@ -62,7 +69,7 @@ def main() -> None:
     control_samples = sum(item.get("readback_pixels_checked", 0)
                           for item in control["texture_residency_probe"]["records"])
     require(control_samples == total, "Control texture sample count differs")
-    print("Evidence arithmetic and published tool source hashes match.")
+    print("Evidence arithmetic, candidate 32 source hashes and published tool source hashes match.")
 
 
 if __name__ == "__main__":

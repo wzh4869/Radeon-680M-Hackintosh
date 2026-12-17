@@ -383,6 +383,13 @@ bool isDtoModulo(uint32_t hw) { return hw >= DpDto0Modulo && hw <= DpDto0Modulo 
 // much more often with 16 vCPUs (DRAM contention). Force SR disallowed (FORCE_ENABLE=1, VALUE=0),
 // as Linux does with disable_stutter. -rmbstutter keeps DAL's value.
 bool gKeepStutter;
+// Navi23 DAL's dcn30 SMU mailbox (msg 0x1628a / arg 0x16273 / resp 0x16274) has no PMFW behind it on
+// Rembrandt. After every S3 wake DAL sends GetSmuVersion (msg 2) and busy-polls resp twice (before + after
+// the send) until timeout: ~60k reads/s for ~6.4 s = the slow wake (found 11-15). Answer resp reads with
+// DALSMC_Result_Failed (0xFF): same outcome as the timeout (smu_present stays false), without the wait.
+// Never answer OK: DAL would then read the DPM table from a PMFW that doesn't exist. -rmbdalsmcwait = old.
+bool gDalSmcWait;
+constexpr uint32_t DalSmcResp = 0x16274, DalSmcFailed = 0xFF;
 constexpr uint32_t DramStateCntl = 0x39bc, SrForceEnable = 2, SrForceValue = 1;
 constexpr uint32_t DmcubInbox1Wptr = Seg2 + 0x1d6, DmcubInbox1Rptr = Seg2 + 0x1d7, DmcubCntl = Seg2 + 0x1f6,
 				   DmcubCntl2 = Seg2 + 0x200, DmcubScratch0 = Seg2 + 0x1e3, DmcubCw4OffLo = Seg2 + 0x1bd,
@@ -407,6 +414,8 @@ uint64_t wrapRead(uint64_t helper, uint64_t reg, uint64_t c, uint64_t d, uint64_
 			return gDalWptr;
 	}
 	uint32_t hw = remap(r, false);
+	if (!gDalSmcWait && hw == DalSmcResp)
+		return DalSmcFailed;
 	auxDalTouch(hw);
 	if (!gKeepPhyWrites && isPhyHole(hw)) {
 		static uint32_t logged;
@@ -2585,12 +2594,22 @@ bool isVideoKey(const char *k) {
 	       !strcmp(k, "IODVDBundleName");
 }
 
+// vcnctl.cpp live toggle (660m-Metal): values removed by stripVideoProps are kept here so
+// vcnVideoProps can put them back when the ctl switches VCN on.
+OSDictionary *gSavedVideo;
+IORegistryEntry *gVideoAccel;
+IOLock *gVideoLock;
+volatile bool gVideoShown;
+
 unsigned stripVideoProps(IORegistryEntry *accel) {
 	unsigned n = 0;
 	auto props = accel->dictionaryWithProperties();
 	auto iter = props ? OSCollectionIterator::withCollection(props) : nullptr;
 	while (auto key = iter ? OSDynamicCast(OSSymbol, iter->getNextObject()) : nullptr) {
 		if (isVideoKey(key->getCStringNoCopy())) {
+			if (gSavedVideo && !gSavedVideo->getObject(key))
+				if (auto value = props->getObject(key))
+					gSavedVideo->setObject(key, value);
 			accel->removeProperty(key);
 			n++;
 		}
@@ -2609,14 +2628,58 @@ void noVideoEngine(void *, wait_result_t) {
 		LOG("novcn: no accelerator");
 		return;
 	}
-	LOG("novcn: hid %u hardware video properties (VideoToolbox uses software codecs)", stripVideoProps(accel));
-	// Preparation mode must not advertise hardware codecs later during an engine power-up.
-	for (int i = 0; vcnPrepOn() || i < 180; i++) {
-		IOSleep(1000);
-		if (auto n = stripVideoProps(accel))
-			LOG("novcn: hid %u more video properties at +%d s", n, i + 1);
+	if (!vcnPrepOn() || safeBoot()) {
+		LOG("novcn: hid %u hardware video properties (VideoToolbox uses software codecs)", stripVideoProps(accel));
+		// Preparation mode must not advertise hardware codecs later during an engine power-up.
+		for (int i = 0; vcnPrepOn() || i < 180; i++) {
+			IOSleep(1000);
+			if (auto n = stripVideoProps(accel))
+				LOG("novcn: hid %u more video properties at +%d s", n, i + 1);
+		}
+		accel->release();
+		return;
 	}
-	accel->release();
+	// vcnctl.cpp: VCN on keeps the codec properties; otherwise hide them and keep the accelerator plus
+	// the removed values so a live ctl change can publish them (or hide them again).
+	gSavedVideo = OSDictionary::withCapacity(8);
+	gVideoLock = IOLockAlloc();
+	if (!gSavedVideo || !gVideoLock) {
+		LOG("novcn: no memory for the saved properties; hiding them for good");
+		OSSafeReleaseNULL(gSavedVideo);
+	}
+	if (vcnShowVideo()) {
+		gVideoShown = true;
+		if (gVideoLock)
+			gVideoAccel = accel;
+		else
+			accel->release();
+		LOG("novcn: VCN on (vcnctl.cpp), hardware video properties kept");
+		return;
+	}
+	if (gVideoLock)
+		IOLockLock(gVideoLock);
+	LOG("novcn: hid %u hardware video properties (VideoToolbox uses software codecs)", stripVideoProps(accel));
+	if (gVideoLock) {
+		gVideoAccel = accel;
+		IOLockUnlock(gVideoLock);
+	}
+	if (!gVideoLock) {
+		for (int i = 0; i < 180; i++) {
+			IOSleep(1000);
+			if (auto n = stripVideoProps(accel))
+				LOG("novcn: hid %u more video properties at +%d s", n, i + 1);
+		}
+		accel->release();
+		return;
+	}
+	for (int i = 0; i < 180; i++) {
+		IOSleep(1000);
+		IOLockLock(gVideoLock);
+		if (!gVideoShown)
+			if (auto n = stripVideoProps(accel))
+				LOG("novcn: hid %u more video properties at +%d s", n, i + 1);
+		IOLockUnlock(gVideoLock);
+	}
 }
 
 // Brightness: AMD's fb has no 'brgt' display parameter ('parm' = 'pscn', an unused 0 slot, then
@@ -3185,6 +3248,7 @@ void displayRoute(KernelPatcher &patcher, size_t index, mach_vm_address_t addres
 	gNoDet = checkKernelArgument("-rmbnodet");
 	gKeepDto = checkKernelArgument("-rmbdto");
 	gKeepStutter = checkKernelArgument("-rmbstutter");
+	gDalSmcWait = checkKernelArgument("-rmbdalsmcwait");
 	gKeepEdpOff = checkKernelArgument("-rmbedpoff");
 	gKeepEdpOffAlways = checkKernelArgument("-rmbedpoffkeep");
 	gKeepPllPd = checkKernelArgument("-rmbpllpd");
@@ -3230,7 +3294,7 @@ void displayRoute(KernelPatcher &patcher, size_t index, mach_vm_address_t addres
 		if (kernel_thread_start(earlyOpen, nullptr, &t) == KERN_SUCCESS)
 			thread_deallocate(t);
 	}
-	if (!checkKernelArgument("-rmbvcn")) {
+	if (!checkKernelArgument("-rmbvcn") || (vcnPrepOn() && !safeBoot())) {
 		thread_t t;
 		if (kernel_thread_start(noVideoEngine, nullptr, &t) == KERN_SUCCESS)
 			thread_deallocate(t);
@@ -3330,6 +3394,28 @@ void displayRoute(KernelPatcher &patcher, size_t index, mach_vm_address_t addres
 	auto r = patcher.routeFunction(logAt, reinterpret_cast<mach_vm_address_t>(wrapDalLog), false);
 	LOG("dcn: dm_logger_write %s", r ? "hooked" : "hook FAILED");
 	patcher.clearError();
+}
+
+// vcnctl.cpp: publish (VCN on) or hide the accelerator's video properties at runtime.
+void vcnVideoProps(bool show) {
+	if (!gVideoLock)
+		return;
+	IOLockLock(gVideoLock);
+	gVideoShown = show;
+	unsigned n = 0;
+	if (gVideoAccel && show && gSavedVideo) {
+		auto iter = OSCollectionIterator::withCollection(gSavedVideo);
+		while (auto key = iter ? OSDynamicCast(OSSymbol, iter->getNextObject()) : nullptr)
+			if (auto value = gSavedVideo->getObject(key)) {
+				gVideoAccel->setProperty(key, value);
+				n++;
+			}
+		OSSafeReleaseNULL(iter);
+		LOG("novcn: published %u hardware video properties again (VCN on)", n);
+	} else if (gVideoAccel && !show) {
+		LOG("novcn: hid %u hardware video properties (VCN not on)", stripVideoProps(gVideoAccel));
+	}
+	IOLockUnlock(gVideoLock);
 }
 
 // For dmub.cpp's QUERY_DP_ALT diag (dmubInject / gExtLink live in this file's anonymous namespace).

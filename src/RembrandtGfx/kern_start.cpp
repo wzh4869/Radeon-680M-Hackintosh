@@ -458,6 +458,16 @@ static void safeModes(KernelPatcher &patcher, size_t index, mach_vm_address_t ad
 	    gShowAllModes ? "shown" : "NeverShow", gFbModeInfo ? "found" : "NOT found");
 }
 
+// doGPUPanic is Apple's "give up" entry: it panics when the accelerator has no panic callback
+// (accel+0x78e0 is null), otherwise just logs. A hang that reaches it turns a recoverable GPU reset
+// into a dead boot, so suppress it, count it and keep the message in the log instead.
+static uint32_t gGpuPanicCount;
+static void wrapDoGPUPanic(void *, const char *fmt, ...) {
+	unsigned n = __atomic_add_fetch(&gGpuPanicCount, 1, __ATOMIC_ACQ_REL);
+	if (n <= 16)
+		LOG("gpupanic: suppressed doGPUPanic #%u: %s", n, fmt ? fmt : "(null)");
+}
+
 static void processFramebuffer(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 	capHdmiPixelClock(address, size);
 	capPipes(address, size);
@@ -487,6 +497,14 @@ static void processFramebuffer(KernelPatcher &patcher, size_t index, mach_vm_add
 	for (auto &r : traces) {
 		if (!patcher.routeMultiple(index, &r, 1, address, size))
 			LOG("failed to route %s (err %d)", r.symbol, patcher.getError());
+		patcher.clearError();
+	}
+	if (!checkKernelArgument("-rmbnogpupanic")) {
+		KernelPatcher::RouteRequest gpuPanic {"__ZN34AMDRadeonX6000_AmdRadeonController10doGPUPanicEPKcz", wrapDoGPUPanic};
+		if (patcher.routeMultiple(index, &gpuPanic, 1, address, size))
+			LOG("gpupanic: doGPUPanic suppressed");
+		else
+			LOG("gpupanic: failed to route doGPUPanic (err %d)", patcher.getError());
 		patcher.clearError();
 	}
 	orgDoesAcceleratorExist = patcher.solveSymbol(index, "__ZNK34AMDRadeonX6000_AmdRadeonController20doesAcceleratorExistEv", address, size);
@@ -759,6 +777,7 @@ static void processHWLibs(KernelPatcher &patcher, size_t index, mach_vm_address_
 	patcher.clearError();
 	smuRoute(patcher, index, address, size);
 	firmwareRoute(patcher, index, address, size);
+	vcnAdmRouteHWLibs(patcher, index, address, size);
 	LOG("HWLibs hooks installed");
 }
 
@@ -768,6 +787,7 @@ static void processHWLibs(KernelPatcher &patcher, size_t index, mach_vm_address_
 // runs TTL init), so the hooks are in place in time.
 static KernelPatcher *gPatcher;
 static kmod_info_t **gKmods;
+kmod_info_t *rmbKmodList() { return gKmods ? *gKmods : nullptr; }
 static bool hooked[arrsize(kexts)];
 static mach_vm_address_t orgOSKextStart;
 
@@ -963,6 +983,9 @@ static void pluginStart() {
 	LOG("starting");
 	ihQuiesceAtBoot();
 	usb4SleepStart();
+	sentinelStart();
+	vcnCtlStart();
+	vramTrimStart();
 	// Registering the kexts makes Lilu build their symbol tables (kinfos) for us.
 	lilu.onKextLoadForce(kexts, arrsize(kexts));
 	lilu.onPatcherLoadForce([](void *, KernelPatcher &patcher) {

@@ -23,7 +23,7 @@ using GetFirmwareFn = bool (*)(uint64_t, const char *, TtlFirmwareInfo *);
 mach_vm_address_t orgGetVcnFirmware;
 
 bool wrapGetVcnFirmware(uint64_t self, const char *name, TtlFirmwareInfo *info) {
-	if (!name || strcmp(name, "ativvaxy_vcn3_1.dat"))
+	if (!name || strcmp(name, "ativvaxy_vcn3_1.dat") || vcnBootMode() == VcnOff)
 		return reinterpret_cast<GetFirmwareFn>(orgGetVcnFirmware)(self, name, info);
 	if (!info || !info->data || info->capacity < FW_SIZE(vcn)) {
 		LOG("vcnprep: firmware buffer unavailable or too small (need %u)", FW_SIZE(vcn));
@@ -31,6 +31,7 @@ bool wrapGetVcnFirmware(uint64_t self, const char *name, TtlFirmwareInfo *info) 
 	}
 	memcpy(info->data, fw_yc_vcn, FW_SIZE(vcn));
 	info->size = FW_SIZE(vcn);
+	vcnNoteFwServed();
 	LOG("vcnprep: supplied Rembrandt VCN firmware, %u bytes", info->size);
 	return true;
 }

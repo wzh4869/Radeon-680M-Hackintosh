@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the exported candidate 23 source as an x86_64 RembrandtGfx kext.
+"""Build the exported candidate 32 source as an x86_64 RembrandtGfx kext.
 
 Requires macOS Command Line Tools, Python 3, local yellow_carp firmware and the
 matching Tahoe 25G332 Metal function. Compressed firmware also requires zstd.
@@ -116,7 +116,7 @@ def compile_driver(build, sdk, lilu, generated, jobs):
                     '-fno-exceptions', '-fno-use-cxa-atexit', '-mllvm',
                     '-disable-atexit-based-global-dtor-lowering', '-DPRODUCT_NAME=RembrandtGfx',
                     '-DMODULE_VERSION=0.1.0', '-Wno-deprecated-declarations']
-    names = 'kern_start mmio smu golden dmub display firmware probe vmwatch sleep usb4 umdpatch disklog vramcrc nvcopy'.split()
+    names = 'kern_start mmio smu golden dmub display firmware probe vmwatch sleep usb4 umdpatch disklog vramcrc nvcopy vtrim vcnctl sentinel'.split()
     sources = [(SOURCE / (name + '.cpp'), name) for name in names]
     sources.append((lilu / 'Library/plugin_start.cpp', 'plugin_start'))
 

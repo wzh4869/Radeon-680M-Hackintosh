@@ -6,11 +6,13 @@
 #include "rmb.hpp"
 #include "vcn_vm.hpp"
 #include <IOKit/IOLib.h>
+#include "shared_budget.hpp"
 #include <libkern/c++/OSObject.h>
 #include <sys/proc.h>
 extern "C" unsigned int ml_phys_read_64(addr64_t paddr64);
 
 volatile bool gKiqSleepSkip;
+volatile bool gHwAllocationsEnabled;
 
 namespace {
 
@@ -19,6 +21,16 @@ mach_vm_address_t orgPopulateMemorySize, orgHWMemInit, orgInitVRAMInfo, orgEnabl
 	orgAccelSubmitCommands;
 
 uint64_t q(uint64_t obj, uint32_t off) { return *reinterpret_cast<uint64_t *>(obj + off); }
+
+mach_vm_address_t orgSharedBudget;
+
+uint64_t sharedBudget(IOService *accelerator, uint64_t ramBytes) {
+	auto native = reinterpret_cast<uint64_t (*)(IOService *, uint64_t)>(orgSharedBudget)(accelerator, ramBytes);
+	auto id = gpuPciIDForAccelerator(accelerator);
+	auto budget = redmiSharedBudget(id, ramBytes, native);
+	LOG("shared budget: pci=%08x ram=%llu original=%llu selected=%llu", id, ramBytes, native, budget);
+	return budget;
+}
 
 mach_vm_address_t orgAllocateLargeBlocks, orgAllocPhysical;
 uint64_t allocationInspectLargeBlockCaller;
@@ -44,6 +56,86 @@ bool allocationCombinedRetry;
 constexpr uint32_t AllocationLowProcesses = 16, AllocationLowPerProcess = 8;
 struct { int pid; uint32_t events; } allocationLowSeen[AllocationLowProcesses];
 uint32_t allocationLowEvents, allocationLowSuccesses;
+
+constexpr uint64_t AllocationStatsMB = 1024 * 1024;
+uint64_t allocationStatsNativeCalls, allocationStatsNativeFails, allocationStatsNativeFailBytes;
+uint64_t allocationStatsRetryEvents, allocationStatsRetrySuccesses;
+uint64_t allocationStatsLargeRetryEvents, allocationStatsLargeRetrySuccesses, allocationStatsNoRetry;
+uint64_t allocationStatsHopelessSkips, allocationStatsLargeHopelessSkips;
+
+struct AllocationStats {
+	uint64_t nativeCalls, nativeFails, nativeFailBytes, noRetry;
+	uint64_t retryEvents, retrySuccesses, largeRetryEvents, largeRetrySuccesses;
+	uint64_t hopelessSkips, largeHopelessSkips;
+};
+
+uint64_t allocationStatsNowUs() {
+	uint64_t ns;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / 1000;
+}
+
+void readAllocationStats(AllocationStats &s) {
+	s.nativeCalls = __atomic_load_n(&allocationStatsNativeCalls, __ATOMIC_RELAXED);
+	s.nativeFails = __atomic_load_n(&allocationStatsNativeFails, __ATOMIC_RELAXED);
+	s.nativeFailBytes = __atomic_load_n(&allocationStatsNativeFailBytes, __ATOMIC_RELAXED);
+	s.noRetry = __atomic_load_n(&allocationStatsNoRetry, __ATOMIC_RELAXED);
+	s.retryEvents = __atomic_load_n(&allocationStatsRetryEvents, __ATOMIC_RELAXED);
+	s.retrySuccesses = __atomic_load_n(&allocationStatsRetrySuccesses, __ATOMIC_RELAXED);
+	s.largeRetryEvents = __atomic_load_n(&allocationStatsLargeRetryEvents, __ATOMIC_RELAXED);
+	s.largeRetrySuccesses = __atomic_load_n(&allocationStatsLargeRetrySuccesses, __ATOMIC_RELAXED);
+	s.hopelessSkips = __atomic_load_n(&allocationStatsHopelessSkips, __ATOMIC_RELAXED);
+	s.largeHopelessSkips = __atomic_load_n(&allocationStatsLargeHopelessSkips, __ATOMIC_RELAXED);
+}
+
+void allocationStatsThread(void *, wait_result_t) {
+	uint64_t winT0 = allocationStatsNowUs();
+	AllocationStats prev {};
+	for (;;) {
+		IOSleep(1000);
+		uint64_t now = allocationStatsNowUs();
+		if (now - winT0 < 60000000ULL)
+			continue;
+		AllocationStats cur {};
+		readAllocationStats(cur);
+		auto calls = cur.nativeCalls - prev.nativeCalls;
+		auto fails = cur.nativeFails - prev.nativeFails;
+		auto failBytes = cur.nativeFailBytes - prev.nativeFailBytes;
+		auto noRetry = cur.noRetry - prev.noRetry;
+		auto retries = cur.retryEvents - prev.retryEvents;
+		auto retryOk = cur.retrySuccesses - prev.retrySuccesses;
+		auto largeRetries = cur.largeRetryEvents - prev.largeRetryEvents;
+		auto largeRetryOk = cur.largeRetrySuccesses - prev.largeRetrySuccesses;
+		auto hopeless = cur.hopelessSkips - prev.hopelessSkips;
+		auto largeHopeless = cur.largeHopelessSkips - prev.largeHopelessSkips;
+		LOG("allocstats: last 60 s: large calls %llu fail %llu (%llu MB) noRetry %llu; retry %llu ok %llu fail %llu "
+			"(large retry %llu ok %llu); hopeless %llu (large %llu); total: large calls %llu fail %llu (%llu MB) noRetry %llu; retry %llu ok %llu "
+			"fail %llu (large retry %llu ok %llu); hopeless %llu (large %llu)",
+			calls, fails, failBytes / AllocationStatsMB, noRetry, retries, retryOk, retries - retryOk,
+			largeRetries, largeRetryOk, hopeless, largeHopeless, cur.nativeCalls, cur.nativeFails, cur.nativeFailBytes / AllocationStatsMB,
+			cur.noRetry, cur.retryEvents, cur.retrySuccesses, cur.retryEvents - cur.retrySuccesses,
+			cur.largeRetryEvents, cur.largeRetrySuccesses, cur.hopelessSkips, cur.largeHopelessSkips);
+		prev = cur;
+		winT0 = now;
+	}
+}
+
+void allocationStatsStart() {
+	static bool started;
+	if (started)
+		return;
+	started = true;
+	thread_t t;
+	if (kernel_thread_start(allocationStatsThread, nullptr, &t) == KERN_SUCCESS) {
+		thread_deallocate(t);
+		LOG("allocstats: reporting every 60 s; large threshold %llu MB, retry %s, type %u",
+			AllocationInspectMinimum / AllocationStatsMB, allocationLowRetry ? "ON" : "off",
+			allocationCombinedRetry ? 2u : 0u);
+	} else {
+		started = false;
+		LOG("allocstats: thread start FAILED");
+	}
+}
 
 struct FreeRange { uint64_t bytes, largest, usable; uint32_t blocks; };
 
@@ -89,18 +181,34 @@ bool allocationLowShouldLog(int pid, uint32_t total) {
 // mode uses Apple's full range; the verified caller permits lower VRAM and uses fragment parsing.
 bool retryInFreeRanges(uint64_t self, uint64_t element, uint64_t size, uint64_t alignment, uint64_t block,
 	uint32_t originator, uint32_t operation) {
+	const bool large = size >= AllocationInspectMinimum;
+	auto rounded = (size + block - 1) & ~(block - 1);
+	// q(self, 0xf0) is the native allocator's total free bytes; a larger request cannot be satisfied.
+	if (q(self, 0xf0) < rounded) {
+		__atomic_add_fetch(&allocationStatsHopelessSkips, 1, __ATOMIC_RELAXED);
+		if (large)
+			__atomic_add_fetch(&allocationStatsLargeHopelessSkips, 1, __ATOMIC_RELAXED);
+		return false;
+	}
 	auto total = __atomic_add_fetch(&allocationLowEvents, 1, __ATOMIC_RELAXED);
+	__atomic_add_fetch(&allocationStatsRetryEvents, 1, __ATOMIC_RELAXED);
+	if (large)
+		__atomic_add_fetch(&allocationStatsLargeRetryEvents, 1, __ATOMIC_RELAXED);
 	auto pid = proc_selfpid();
 	bool log = allocationLowShouldLog(pid, total);
 	FreeRange low {}, high {};
 	if (log)
 		freeByRange(self, alignment, block, low, high);
-	auto rounded = (size + block - 1) & ~(block - 1);
 	auto retryType = allocationCombinedRetry ? 2u : 0u;
 	bool result = allocationLowRetry && reinterpret_cast<FnAllocateByType>(allocateNonContiguousByType)(
 		self, element, rounded, alignment, retryType, false, false, block, originator, operation);
 	auto successes = result ? __atomic_add_fetch(&allocationLowSuccesses, 1, __ATOMIC_RELAXED)
 		: __atomic_load_n(&allocationLowSuccesses, __ATOMIC_RELAXED);
+	if (result) {
+		__atomic_add_fetch(&allocationStatsRetrySuccesses, 1, __ATOMIC_RELAXED);
+		if (large)
+			__atomic_add_fetch(&allocationStatsLargeRetrySuccesses, 1, __ATOMIC_RELAXED);
+	}
 	if (log)
 		LOG("alloclow: event=%u pid=%d size=%llu rounded=%llu alignment=%llu block=%llu retry=%u type=%u result=%u successes=%u lowFree=%llu lowLargest=%llu lowUsable=%llu lowBlocks=%u highFree=%llu highLargest=%llu highUsable=%llu highBlocks=%u",
 			total, pid, size, rounded, alignment, block, static_cast<unsigned>(allocationLowRetry),
@@ -118,7 +226,15 @@ bool wrapAllocateLargeBlocks(uint64_t self, uint64_t element, uint64_t size, uin
 	auto flags138 = vid ? *reinterpret_cast<uint8_t *>(vid + 0x138) : 0;
 	auto result = reinterpret_cast<FnAllocateLargeBlocks>(orgAllocateLargeBlocks)(
 		self, element, size, alignment, block, originator, operation, skipFirstType0);
-	if (!result && size >= AllocationInspectMinimum) {
+	const bool large = size >= AllocationInspectMinimum;
+	if (large) {
+		__atomic_add_fetch(&allocationStatsNativeCalls, 1, __ATOMIC_RELAXED);
+		if (!result) {
+			__atomic_add_fetch(&allocationStatsNativeFails, 1, __ATOMIC_RELAXED);
+			__atomic_add_fetch(&allocationStatsNativeFailBytes, size, __ATOMIC_RELAXED);
+		}
+	}
+	if (!result && large) {
 		auto slot = allocationInspectSlot(allocationInspectLargeLogs);
 		if (slot < AllocationInspectLargeLimit)
 			LOG("allocinspect: large-fail seq=%u pid=%d thread=%llx hw=%llx element=%llx size=%llu alignment=%llu block=%llu origin=%u op=%u skipType0=%u total=%llu aperture=%llu failures=%llu lastFailedSize=%llu freeSnapshot=%llu fixedFreeSnapshot=%llu caller=%llx vid=%llx callerKnown=%u flags=%08x flags138=%02x",
@@ -129,8 +245,11 @@ bool wrapAllocateLargeBlocks(uint64_t self, uint64_t element, uint64_t size, uin
 	}
 	// Same preconditions as the native split: a verified caller that allows the lower range, and a request
 	// larger than one power-of-two block.
-	if (result || !allocateNonContiguousByType || !vid || skipFirstType0 || size <= block || (block & (block - 1)))
+	if (result || !allocateNonContiguousByType || !vid || skipFirstType0 || size <= block || (block & (block - 1))) {
+		if (large && !result)
+			__atomic_add_fetch(&allocationStatsNoRetry, 1, __ATOMIC_RELAXED);
 		return result;
+	}
 	return retryInFreeRanges(self, element, size, alignment, block, originator, operation);
 }
 
@@ -194,6 +313,10 @@ uint64_t wrapInitVRAMInfo(uint64_t self, uint64_t b, uint64_t c, uint64_t d, uin
 uint64_t wrapEnableAllocations(uint64_t self, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
 	dumpHWMem("enableAllocations", self);
 	auto r = reinterpret_cast<Fn6>(orgEnableAllocations)(self, b, c, d, e, f);
+	if (r & 0xFF) {
+		__sync_synchronize();
+		gHwAllocationsEnabled = true;
+	}
 	LOG("enableAllocations = %llx", r & 0xFF);
 	vmWatchStart();
 	return r;
@@ -1127,12 +1250,57 @@ uint64_t wrapAccelSubmitScan(uint64_t self, uint64_t desc) {
 	return reinterpret_cast<uint64_t (*)(uint64_t, uint64_t)>(orgAccelSubmitCommands)(self, desc);
 }
 
+namespace {
+
+mach_vm_address_t orgVcnMmHubInit, orgVcnDecodeCommand;
+
+// M8 RembrandtGfx (2587cb2, GPL-2.0): without bit 6 the MM hub uses VMID 0
+// for VCN client accesses. The accelerator can clear it after HWLibs initialization.
+void ensureVcnMmHubAdm(const char *stage) {
+	if (vcnBootMode() == VcnOff || !mmioAvailable())
+		return;
+	constexpr uint32_t Register = 0x1a8f3, AdvancedDriverModel = 0x40;
+	auto before = mmioRead(Register);
+	if (before == 0xffffffff)
+		return;
+	if (!(before & AdvancedDriverModel))
+		mmioWrite(Register, before | AdvancedDriverModel);
+	static unsigned reports;
+	if (reports++ < 8)
+		LOG("vcnadm: %s MMHUB L1TLB %x -> %x", stage, before, mmioRead(Register));
+}
+
+void wrapVcnMmHubInit(uint64_t context) {
+	reinterpret_cast<void (*)(uint64_t)>(orgVcnMmHubInit)(context);
+	ensureVcnMmHubAdm("initialize");
+}
+
+uint32_t wrapVcnDecodeCommand(uint64_t queue, uint64_t request, uint64_t output) {
+	auto result = reinterpret_cast<uint32_t (*)(uint64_t, uint64_t, uint64_t)>(orgVcnDecodeCommand)(queue, request, output);
+	ensureVcnMmHubAdm("decode command");
+	return result;
+}
+
+}  // namespace
+
+void vcnAdmRouteHWLibs(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	if (!vcnPrepOn() || !checkKernelArgument("-rmbmmadm"))
+		return;
+	KernelPatcher::RouteRequest requests[] {
+		{"_mmhub_2_3_0_initialize_registers", wrapVcnMmHubInit, orgVcnMmHubInit},
+		{"_queue_decode_3_0_build_command", wrapVcnDecodeCommand, orgVcnDecodeCommand},
+	};
+	bool ok = patcher.routeMultiple(index, requests, address, size);
+	LOG("vcnadm: initialization and decode command hooks %s", ok ? "installed" : "FAILED");
+	patcher.clearError();
+}
+
 static mach_vm_address_t orgVcnMmHub20, orgVcnMmHub202, orgVcnMmHub211;
 
 template <mach_vm_address_t *Original>
 bool wrapVcnVmRegisters(uint64_t self, uint32_t *registers) {
 	auto result = reinterpret_cast<bool (*)(uint64_t, uint32_t *)>(*Original)(self, registers);
-	if (result) {
+	if (result && vcnBootMode() != VcnOff) {
 		VcnVmLayout layout {};
 		bool mapped = remapVcnVmRegisters(registers, VcnVmRegisterCount, &layout);
 		const char *hub = Original == &orgVcnMmHub211 ? "2.1.1" : (Original == &orgVcnMmHub202 ? "2.0.2" : "2.0.0");
@@ -1148,6 +1316,13 @@ bool wrapVcnVmRegisters(uint64_t self, uint32_t *registers) {
 }
 
 void probeRouteAccel(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
+	if (getKernelVersion() == 25 && getKernelMinorVersion() == 6 && checkKernelArgument("-rmbshared8g")) {
+		KernelPatcher::RouteRequest budget {
+			"__ZN37AMDRadeonX6000_AMDGraphicsAccelerator29calcMaxGPUPhysicalMemoryBytesEy", sharedBudget, orgSharedBudget};
+		if (!patcher.routeMultiple(index, &budget, 1, address, size))
+			LOG("shared budget: native budget retained (method unavailable)");
+		patcher.clearError();
+	}
 	if (getKernelVersion() == 25 && checkKernelArgument("-rmballocinspect")) {
 		allocationInspectLargeBlockCaller = address + 0x3a0e3;
 		KernelPatcher::RouteRequest allocation[] {
@@ -1168,6 +1343,8 @@ void probeRouteAccel(KernelPatcher &patcher, size_t index, mach_vm_address_t add
 		LOG("alloclow: free-range records %s; retry %s; type %u",
 			allocateNonContiguousByType ? "on" : "OFF (symbol missing)", allocationLowRetry ? "ON" : "off",
 			allocationCombinedRetry ? 2u : 0u);
+		if (ok)
+			allocationStatsStart();
 	}
 	if (vcnPrepOn()) {
 		KernelPatcher::RouteRequest vcn[] {

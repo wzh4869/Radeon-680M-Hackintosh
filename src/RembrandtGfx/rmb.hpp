@@ -7,6 +7,7 @@
 #include <Headers/kern_patcher.hpp>
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPM.h>
+#include <mach/kmod.h>
 
 // Kernel printf reaches the serial port (boot-arg serial=3) for the whole boot; IOLog stops being
 // mirrored there once os_log takes over, and kprintf only works early.
@@ -18,6 +19,7 @@ bool rmbVerbose();
 inline bool vcnPrepOn() {
 	return getKernelVersion() == 25 && checkKernelArgument("-rmbvcnprep");
 }
+void vcnAdmRouteHWLibs(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
 void safeModesLog();
 // display.cpp: inject one DMUB inbox command (reply = slot contents after the fw consumed it); DAL link of the
 // external DP/HDMI stream (0 = none).
@@ -100,6 +102,7 @@ void displayRoute(KernelPatcher &patcher, size_t index, mach_vm_address_t addres
 // AppleBacklight (AppleIntelPanelA under PNLF): panel table so it publishes "brightness".
 void displayRouteBacklight(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size);
 bool mmioAvailable();
+uint32_t gpuPciIDForAccelerator(IOService *accelerator);
 // Disable + drain the IH rings left running by a previous VM run (INTx stuck asserted otherwise).
 void quiesceIh(const char *why);
 void ihQuiesceAtBoot();
@@ -154,3 +157,40 @@ void sleepRoute(KernelPatcher &patcher);
 void usb4SleepStart();
 void umdRoute(KernelPatcher &patcher);
 void nvCopyPatch(mach_vm_address_t address, size_t size);  // nvcopy.cpp: NullMoth copy loop
+
+// disklog.cpp: small file helpers shared by the ctl files and the boot sentinel.
+bool rmbFileRead(const char *path, char *buf, size_t n, int64_t *mtime);
+bool rmbFileWrite(const char *path, const char *s);
+
+// sentinel.cpp: NVRAM boot sentinel `rmbgfx-safe`. Armed before bring-up, cleared 60 s later (or at
+// the next boot when the previous one died early). safeBoot(): this boot follows the crash -> the
+// driver falls back to the candidate 25 behavior (no VCN hooks, no VRAM trim, old video hiding).
+void sentinelStart();
+bool safeBoot();
+
+// kern_start.cpp: head of the kernel kmod list (resolved from the kernel's `_kmod` symbol).
+kmod_info_t *rmbKmodList();
+// probe.cpp: AMDHWMemory::enableAllocations succeeded (VRAM heap published).
+extern volatile bool gHwAllocationsEnabled;
+// vtrim.cpp: background trim of the reusable orphaned VRAM cache (IOAcceleratorFamily2).
+void vramTrimStart();
+
+// vcnctl.cpp: VCN boot/live mode with crash guard (off / probe / on, /Users/Shared/rmb-vcn.ctl,
+// state /private/var/log/rmb-vcn.state). Off = candidate 25 (VCN firmware, MMHUB ADM, VM table
+// remap and video properties all off); probe = hooks on, video properties hidden; on = hooks on and
+// video properties kept. Safe boot: candidate 25 VCN behavior.
+enum : uint8_t { VcnOff = 0, VcnProbe = 1, VcnOn = 2 };
+void vcnCtlStart();
+uint8_t vcnBootMode();
+const char *vcnModeName(uint8_t mode);
+bool vcnShowVideo();
+uint32_t vcnNoteStart();
+void vcnNoteFwServed();
+void vcnNoteHwInit();
+void vcnNotePowerFail();
+void vcnNoteGateCall();
+// smu.cpp state for the vcnctl state line.
+bool smuVcnPowered();
+bool smuJpegPowered();
+// display.cpp: publish (VCN on) or hide the accelerator's video properties at runtime.
+void vcnVideoProps(bool show);

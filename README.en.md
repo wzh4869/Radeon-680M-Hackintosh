@@ -2,9 +2,9 @@
 
 [中文](README.md) | English
 
-RembrandtGfx source, compatibility patches and test tools for Radeon 680M. The current test machine is a RedmiBook Pro 14 2022 with a Ryzen 7 6800H, 680M revision `02` and a fixed 512 MiB VRAM reservation, running macOS Tahoe **26.7.2 / 25G332**.
+RembrandtGfx source, compatibility patches and test tools for Radeon 680M. The current test machine is a RedmiBook Pro 14 2022 with a Ryzen 7 6800H, 680M revision `02`, **2 GiB VRAM** selected through the P1111 BIOS UMA menu, SMBIOS `MacPro7,1`, running macOS Tahoe **26.7.2 / 25G332**. The current target is **4K video playback**; native Wi-Fi (AirPort_RTW89 0.7.1), battery, Metal and 4K playback work, while 8K stress remains unresolved.
 
-This repository contains the buildable source snapshot of local candidate 23. It is based on [RembrandtGfx from the GPD Win Max 2 project](https://github.com/caoshiyuan0211-blip/winmax2-2022-6800u-hackintosh/tree/a114bdef1d48ecf7a4672d29097af3d91eb3ff80), with the original attribution retained. Other 680M machines have not been tested.
+This repository contains the buildable source snapshot of local **candidate 32 (`VTrimZeroFloor`)**. It is based on [RembrandtGfx from the GPD Win Max 2 project](https://github.com/caoshiyuan0211-blip/winmax2-2022-6800u-hackintosh/tree/a114bdef1d48ecf7a4672d29097af3d91eb3ff80), with the original attribution retained, and includes local adaptations, the community generic PCI revision normalisation, and the M8 video-memory access fix (see `src/RembrandtGfx/M8-PROVENANCE.md`). Other 680M machines have not been tested.
 
 ## Getting started
 
@@ -12,31 +12,29 @@ This repository contains the buildable source snapshot of local candidate 23. It
 - **Building or modifying the driver**: follow the [source build guide](docs/build.en.md). You need files from your own 25G332 installation and matching AMD firmware. The build script downloads pinned SDK and Lilu versions.
 - **Checking Metal on your current system**: use the [test tools](tools/README.en.md). They run independently of the driver build.
 
-## Changes in this snapshot
+## Changes since candidate 23 (2026-11-11)
 
 | Change | Result on this machine |
 |---|---|
-| PCI revision `02 → c7` compatibility | Fixed GPU initialization failure; Metal compute and rendering passed |
-| Tahoe graphics entry points | Accelerated desktop on 25G332, internal display at 2560 × 1600 and 120 Hz |
-| Render command staging | Lower single-function and offscreen encoding times; no corresponding improvement measured in desktop animation |
-| Allocation across both VRAM ranges | One real allocation succeeded when neither range was sufficient alone; Safari window switching still stutters |
+| UMA 2 GiB and hardware decode path | BIOS UMA menu set to 2G; `-rmbmmadm`, `-rmbvcn` and `-rmbshared8g` enabled; 4K playback works. The system AV1 plug-in is installed separately and is not in this repository |
+| Reliability and boot guard | NVRAM safe-boot sentinel, online VCN control with `-rmbvcnguard`, orphaned VRAM reclaim (`vtrim`), SMU mailbox hardening, `doGPUPanic` suppression and disklog tail backup |
+| Memory pressure and reclaim | Early trim, hopeless-retry skip, `allocstats` diagnostics, `VTrimPressureFloor` and `VTrimZeroFloor`; the pressure floor can be 0 MB. A read-only 4K check showed zero GPU recoveries and reclaim waits |
+| Earlier work retained | PCI revision normalisation, Tahoe graphics entry, render command staging and two-range allocation retry |
 
-Basic hardware checks passed 1,024 compute values, 1,024 rendered pixels and 480 large-texture pixel samples. Build checks, focused tests and hardware results are separated in the [validation record](docs/validation.en.md); experiment data is in [evidence](evidence/README.en.md). These checks do not cover every application or sustained workloads.
-
-**Hardware video encoding and decoding remain disabled.** The source retains the VCN experiment: a single 320 × 240 HEVC frame passed, but H.264 1080p encoding caused GPU recovery and a frozen desktop, so it was withdrawn. Do not add `-rmbvcn`. Sleep, external displays and other machines have not been accepted.
+See the [validation record](docs/validation.en.md) for scope and limits, and [evidence](evidence/README.en.md) for experiment data. This is not an 8K solution: YouTube 8K stress still shows failed/hopeless 49.8 MB decode-buffer allocations. The optional candidate 34 (4 KiB retry for fragmented 64 KiB allocations) has not been applied to the machine. Sleep/wake is not yet accepted, external displays are out of scope, and sustained H.264 encoding is not accepted. These checks do not cover every application or sustained workload.
 
 ## Repository contents
 
 | Path | Contents |
 |---|---|
-| [src/RembrandtGfx](src/RembrandtGfx) | Current driver source; version remains 0.1.0 |
-| [patches](patches) | Patch against the pinned upstream commit |
-| [scripts](scripts) | Local input extraction, patch generation and build |
+| [src/RembrandtGfx](src/RembrandtGfx) | Candidate 32 driver source, version remains 0.1.0, including `M8-PROVENANCE.md` |
+| [patches](patches) | `candidate32-from-upstream.patch` against the pinned upstream commit |
+| [scripts](scripts) | Local input extraction, command-staging generation and build |
 | [source-lock.json](source-lock.json) | Upstream, dependency, source and input hashes |
 | [tools](tools/README.en.md) | Metal compute, render and large-texture readback tools |
 
-Build output stays in local `build/`. Apple functions, generated code pages, firmware, VBIOS and prebuilt kexts are not included.
+Build output stays in local `build/`. Apple functions, the generated `command_staging.hpp`, firmware, VBIOS and prebuilt kexts are not included.
 
 ## License
 
-The project is released under [GPL-2.0](LICENSE). Derived source retains upstream license and copyright notices. SDK, Lilu, firmware and other third-party materials retain their own licenses.
+The project is released under [GPL-2.0](LICENSE). Derived source retains upstream license and copyright notices; see `src/RembrandtGfx/M8-PROVENANCE.md` for the M8 reference. SDK, Lilu, firmware and other third-party materials retain their own licenses.

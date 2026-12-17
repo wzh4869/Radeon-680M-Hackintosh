@@ -2,101 +2,64 @@
 
 [English](validation.en.md) · [返回项目说明](../README.md)
 
-截至 **2026-11-11**，候选 23 已在 RedmiBook Pro 14 2022 启动并通过基础计算、绘图和大纹理样本检查。用户反馈卡顿有所减轻，但 Safari 卡顿尚未验收为解决，桌面 FPS 没有测量。
+截至 **2026-12-17**，红米本当前运行 **候选 32 `VTrimZeroFloor`**（Tahoe GPU 二进制 SHA-256 `f393f9d094f3457cb27a9f1a3453eb92e0457dccc3aaaf64ecfe079be462ed0b`），系统为 macOS Tahoe **26.7.2 / 25G332**、`MacPro7,1`。当前目标已改为 **4K 视频播放**；4K 播放正常，8K 压力尚未解决。本文区分“实机已观察”“离线构建/专项检查”和“未验证范围”。
 
-本仓库已包含当前候选源码、相对上游补丁、构建脚本和独立 Metal 工具。历史实机记录已整理为[脱敏 JSON](../evidence/README.md)；公开工具的 Apple M4 控制端结果与红米实机结果分别保存。
-
-## 实测环境
+## 当前实测环境
 
 | 项目 | 环境 |
 |---|---|
 | 设备 | RedmiBook Pro 14 2022，Ryzen 7 6800H / Radeon 680M |
-| 系统 | 初期 Sequoia 15.8.1 / 24H32；当前 Tahoe 26.7.2 / 25G332 |
+| 系统 | macOS Tahoe 26.7.2 / 25G332 |
 | SMBIOS | MacPro7,1 |
-| 显存 | 固定 VRAM 512 MiB，CPU 可见窗口 256 MiB；Metal 报告 `hasUnifiedMemory=false` |
+| 显存 | P1111 BIOS 的 UMA 菜单设为 2 GiB；此前 512 MiB 时代的检查见历史记录 |
 | 内屏 | 2560 × 1600，1280 × 800 HiDPI，120 Hz |
-| 候选 23 | `-rmballoclow`、`-rmballocboth` 开启，保留绘图命令暂存；硬件视频关闭 |
+| Wi-Fi | 原生 AirPort_RTW89 0.7.1（独立于本仓库） |
+| 候选 32 | `-rmbmmadm -rmbvcn -rmbshared8g`，保留 `-rmbcmdstaging`、`-rmballoclow`、`-rmballocboth` 等；`vtrim` 压力下限 0 MB |
+| 视频 | 硬件解码启用；4K 播放正常；系统 AV1 插件独立安装，不在本仓库 |
 
-120 Hz 是显示模式，不代表桌面稳定达到 120 FPS。上下两个范围属于同一固定显存空间；普通空闲与 fixed-free 账本也覆盖同一地址空间，不能相加当作额外显存。
+120 Hz 是显示模式，不代表桌面稳定达到 120 FPS。睡眠/唤醒（尤其电池供电）、外接显示、8K 压力、H.264 长时编码和其他 680M 机型未验收。
 
-早期 Sequoia 中，设备 ID 伪装已经生效，但 revision `02` 被 Apple Navi 23 支持表拒绝，原生初始化返回 1。PCI 配置读取中的 `02 → c7` 映射保留其他位后，原生初始化返回 0，显卡栈接管内屏。Tahoe 使用单独移植的 GPU 插件和相应补丁，在上述系统构建完成真实启动及基础 Metal 检查；其他机型与旧系统未回归。
+## 候选 32 的源码与构建检查
 
-## 候选 23 的正确性检查
+数据见 [candidate32-20261216.json](../evidence/candidate32-20261216.json)。相对 2026-11-27 基线与候选 31，公开快照包含 7 个修改文件（`disklog.cpp`、`display.cpp`、`firmware.cpp`、`kern_start.cpp`、`probe.cpp`、`rmb.hpp`、`smu.cpp`）和 3 个新增源文件（`sentinel.cpp`、`vcnctl.cpp`、`vtrim.cpp`），以及 `M8-PROVENANCE.md` 和 `shared_budget.hpp` 等。生成头文件 `command_staging.hpp` 由本机 Apple 函数字节生成，不随仓库发布。
 
-以下结果来自同一次真实重启后的候选 23，数据见 [candidate23-20261111.json](../evidence/candidate23-20261111.json)。
-
-| 检查 | 实机结果 |
+| 检查 | 结果 |
 |---|---|
-| Metal 计算 | 1,024 项结果正确 |
-| Metal 绘图 | 32 × 32 共 1,024 个像素回读正确 |
-| 绘图命令写入函数 | 完整 1,294 字节与已验证改写一致 |
-| Private 大纹理 | 1／3／6 张 2182 × 1394 RGBA16Float 纹理，每阶段三轮，共 480 个像素样本正确 |
-| 窗口操作 | 五应用 15 次和访达／Safari 6 次切入，前台和主窗口可见均核验 |
-| GPU 恢复计数 | 纹理和窗口检查阶段均为 0 |
+| 公开源码导出 | 33 个文件与 `source-lock.json` 一致；`evidence/verify.py` 同时核对这些文件 hash |
+| 独立编译与链接 | `scripts/build_rembrandt.py` 编译 19 个 C++ 单元（含 `sentinel`、`vcnctl`、`vtrim`）、`info.c`、`fw.s` 和 `plugin_start.cpp`，链接 x86_64 kext |
+| 二进制 | SHA-256 `f393f9d0…`，Mach-O UUID `E684FE0C-57E8-3281-9A8A-04BD6D06BF0E` |
+| 专项测试 | `test_vcn_vm.cpp` 在 ASan/UBSan 下通过（完整表、三个基址、布局诊断、context2/engine6、越界和不匹配拒绝） |
+| 内核导入 | 相对上游基线新增 9 个导入、无移除，全部存在于 25G332 导出表（`imports_not_exported` 为空） |
+| 配置校验 | `ocvalidate` 与上游 1.0.5 配置一致，仅有既有的 3 条 `HideVerbose` schema 提示 |
+| 变更文件 | EFI 中仅 `RembrandtGfx-Tahoe.kext/Contents/MacOS/RembrandtGfx` 改变（87 文件清单），`config.plist` 与上游配置一致；未包含在本次公开源码构建内 |
 
-纹理检查核对样本，没有核对每个纹理像素，也没有复现 WindowServer 的全部分配标志。历史工具使用过进程内分配观察器，退出时绑定和页权限恢复；公开版只保留计算、绘图和纹理图案回读，运行方式见[工具说明](../tools/README.md)。
+## 候选 32 实机只读结果
 
-## 为什么需要两区合用
+- 2026-12-17 应用时逐文件 SHA-256 校验 EFI 87/87 通过，保持 25G332、未写内置 ESP、未重置 NVRAM。启动日志确认哨兵、VCN on/hooks、`vtrim`、`pressure floor 0 MB` 与 allocstats 标记生效；`recoveryCount` 和 `evictionWait` 为 0。
+- 启动后短时合成负载与 Metal 功能探针通过；240 轮显存 churn 探针无分配/命令/回读失败，`recoveryCount=0`。
+- 2026-12-17 10:31 的只读健康检查（4K 播放中）：load 0.53/0.91/2.14，无新 panic/诊断；`allocstats` 最近 60 秒大分配 15 次、0 失败；`recovery 0 / wait 0`；`en0` 正常联网。
+- 这些是短时/只读观察，未测桌面 FPS，不能证明主观卡顿已完全解决；锁屏空中壁纸等高压场景未包含在当前 4K 使用目标内。
 
-原生分配成功时保留原结果。只有原生失败、既有 `-rmballoclow` 开启时才重试；候选 23 新增 `-rmballocboth`，选择原生 type 2 拼接全范围，移除新参数则保留候选 22 的 type 0 下区回退。两种路径都沿用原生块大小、对齐、描述符与片段解析。
+## 候选 32 的机制
 
-实机取得 102 条节流回退记录，均为 type 2；其中 WindowServer 9 条、4 条回退成功。一条请求的字节数如下：
+- **M8 视频内存访问**：`-rmbmmadm` 在 Darwin 25 且已有 `-rmbvcnprep` 时，在 MMHUB 初始化后和解码命令后设置 ADM 控制位，参考 youngminz/m8-hackintosh 固定提交，保留 GPL-2.0 归属（见 `src/RembrandtGfx/M8-PROVENANCE.md`）。
+- **可靠性**：NVRAM 启动哨兵 `rmbgfx-safe`（60 秒后清零）用于异常启动后安全回退；VCN 在线模式与 `-rmbvcnguard` 守卫；SMU mailbox 加固与 VCN/JPEG 电源钩子；`doGPUPanic` 屏蔽；disklog 32 MB 截断前保存尾部备份。
+- **显存回收 `vtrim`**：回收已经退出图形视图但仍被占用的孤立显存；候选 32 把压力下限设为 0 MB，并在压力期允许 `orphan` 降至 0，日志记录 pass、回收量、持锁时间、busy/skipped 等计数。早期候选 27–31 分别验证了提前启动、跳过无望重试、`allocstats` 诊断和压力下限；最终实机基线是候选 32。
+- **共享预算（`-rmbshared8g`）**：配合 M8 与 2 GiB UMA 路径，将系统内存可用预算与显存回收策略配合；不属于本仓库的 Apple 插件代码。
 
-| 原始申请 | 按块取整 | 下区可用 | 上区可用 | 两区合计 | 最终返回 |
-|---:|---:|---:|---:|---:|---|
-| 790,528 | 851,968 | 720,896 | 131,072 | 851,968 | 1，成功 |
+## 限制与未验证范围
 
-两区各自不足，合计恰好够，实际分配返回成功。这条请求没有和其后续像素逐资源关联；480 个纹理样本是独立检查。本轮未取得 WindowServer 至少 16 MiB 请求的最终回退样本。
+- **8K**：YouTube 8K 压力仍出现 VTDecoder 请求 49.8 MB（7680×4320 NV12 输出缓冲）分配失败及 `hopeless` 记录；当前 UMA 2 GiB 下压力显著缓解，但未解决 8K。可选的候选 34（对 64 KiB 碎片化失败做 4 KiB 重试）仅本地离线准备，未应用。
+- **编码**：历史上候选 18 的 H.264 1080p 编码导致 GPU 恢复/桌面冻结并撤回；后续加入 M8/电源钩子后短时硬解/编码探针通过，但长时、4K 编码仍未验收。
+- **睡眠/唤醒**：AC 与电池睡眠策略已设置（AC `sleep=0`、电池 `sleep=1`），电池睡眠/唤醒联网尚未实机验收；外接显示不在当前目标内。
+- **AV1 插件**：系统挂载的 `AV1AMDDecoder` 为独立部署；可选的引用回收版本仅本地离线评估，未应用，也不在本仓库内。
 
-记录经过节流，不能计算整体请求成功率。原生 `large-fail` / `AMD ERROR` 在回退前打印，不能直接作为最终绘图失败。
+## 历史：候选 23（2026-11-11）
 
-## 窗口操作和体感
+候选 23 完成于 512 MiB 固定显存时期：PCI revision 规范化、Tahoe 入口适配、绘图命令暂存与两区合用分配通过基础计算、绘图、纹理样本和窗口操作检查（1,024 项计算、1,024 个绘图像素、480 个大纹理样本）。当时硬件视频关闭；候选 18 的 H.264 1080p 编码失败撤回记录仍保留在 [vcn-withdrawn-20261110.json](../evidence/vcn-withdrawn-20261110.json)。候选 23 的脱敏数据见 [candidate23-20261111.json](../evidence/candidate23-20261111.json)，绘图命令暂存数据见 [render-command-staging-20261110.json](../evidence/render-command-staging-20261110.json)。详细窗口与微基准说明已归档在上游提交历史中；后续候选 26 及之后重新启用硬件解码并转移到 UMA 2 GiB，不再声称“硬件视频始终关闭”。
 
-| 轮次 | 候选 | 持续秒数 | WindowServer CPU 增加秒数 | 全 GPU 回收等待累计毫秒 |
-|---|---:|---:|---:|---:|
-| 五应用 15 次 | 22 | 27.176 | 16.06 | 136.022 |
-| 五应用 15 次 | 23 | 27.533 | 15.62 | 131.693 |
-| 访达／Safari 6 次 | 22 | 13.071 | 7.04 | 264.221 |
-| 访达／Safari 6 次 | 23 | 13.225 | 7.34 | 68.067 |
+## 构建、专项与公开范围
 
-这些是阶段累计计数，不是单帧耗时。两次启动的预热、页面和检查方式不同；候选 22 五应用轮只核对前台，候选 23 增加主窗口检查。没有按严格 A/B 条件测试，不计算 FPS 或改善百分比。候选 23 使用经 `mach_absolute_time` 核对的 `CLOCK_UPTIME_RAW`。
+`tests/check_export.py` 核对 33 个公开文件与 [source-lock.json](../source-lock.json)，并在提供 `--generated-header` 时核对生成头文件；`python3 evidence/verify.py` 核对历史算术、候选 32 公开源码 hash 与工具源码 hash。公开工具与 Apple M4 控制端记录见 [tool-control-20261111.json](../evidence/tool-control-20261111.json) 和 [tool-source-provenance.json](../evidence/tool-source-provenance.json)。
 
-用户反馈“好像流畅了一点？反正卡顿没那么糟糕了”，记录为带不确定性的部分体感改善。尚未证明显存分配是剩余卡顿的唯一原因。
-
-## 绘图命令暂存
-
-改写在普通栈内存生成原命令，再用 AVX 批量复制；函数长度保持 1,294 字节，临时栈空间增加 4,104 字节。两个硬件功能位状态、视口和裁剪计数 0–16 的组合，共 578 组检查，返回偏移、整个目标空间与尾部 canary 一致。
-
-| 单函数写入同一未提交命令资源 | 平均耗时 |
-|---|---:|
-| 原版，改写前 | 33.107 µs |
-| 改写 | 9.389 µs |
-| 恢复原版 | 33.097 µs |
-
-该微基准没有提交 GPU 命令。另一次实机离屏“原版—改写—恢复原版”检查，三阶段各三种负载，每种 24 个测量帧、4 个预热帧，共 2,304 个像素样本正确，GPU 恢复计数为 0。编码耗时改善，GPU 执行没有稳定的同比改善。批次和绘图数据见 [render-command-staging-20261110.json](../evidence/render-command-staging-20261110.json)。
-
-用户确认台前调度没有改善；这些结果不能作为桌面掉帧修复。候选 23 保留该改写，也不能把后来的体感变化单独归因于它。
-
-## 硬件视频失败与撤回
-
-候选 18 登录后，320 × 240 HEVC 单帧硬件编解码成功。首次 H.264 1080p 编码没有完成，GPU 恢复报告指向 `VCN0EncLLQ`，用户确认桌面冻结；HEVC 1080p 未执行。该候选已撤回，当前硬件视频关闭。记录见 [vcn-withdrawn-20261110.json](../evidence/vcn-withdrawn-20261110.json)。
-
-代码分析确认，视频清理持有加速器锁等待未完成队列，WindowServer 创建绘图资源等待同一把锁，解释了阻塞桌面的路径；编码失败的最终原因仍未定位，也未证明循环死锁。
-
-## 构建、专项与未验证范围
-
-| 范围 | 结果 |
-|---|---|
-| 公开候选 23 独立构建 | `scripts/build_rembrandt.py` 完成 x86_64 编译与链接；可执行文件与原候选 23 的 SHA-256 一致 |
-| 当前源码导出专项 | 28 个文件与 `source-lock.json` 一致，完整生成头文件与候选 23 一致；原有 214 项寄存器重映射测试在 ASan／UBSan 下通过 |
-| 历史专项与离线回放 | 原生符号、生产 ABI、合成布局分配与释放通过；6,512 页片段检查正确，超量失败回滚 |
-| 公开 Metal 工具 | arm64／x86_64 双架构编译通过；Apple M4 的 arm64 运行核对 1,024 项计算、1,024 个绘图像素和 480 个纹理样本；x86_64 部分未执行 |
-| 上游全量测试／整机全量验收 | 未运行 |
-| 候选 23 长期负载、睡眠唤醒、外屏 | 未验证 |
-| 候选 23 → 22 实际恢复 | 本轮未执行；候选 22 恢复材料、清单与入口已核对 |
-
-独立构建的可执行文件 SHA-256 为 `5f7513e9893cfb5c60a4c91b400eb7d7f359ab4c1d8c2b670bca2eb9951cdb1c`。构建所需固件和原始 Metal 函数字节由本机提供；源码清单见 [source-lock.json](../source-lock.json)，专项入口见 [check_export.py](../tests/check_export.py)。本次公开整理没有安装该构建产物，也没有新增红米启动或实机测试。
-
-离线回放使用原生机器码和合成空闲布局，不是实机 GPU 页表或 WindowServer 绘图证明。Apple M4 控制端只证明公开工具能构建并在控制端正确运行，不能补足红米的实机验收。控制端记录见 [tool-control-20261111.json](../evidence/tool-control-20261111.json)。
-
-原始 Apple 函数字节、完整代码页、固件与 VBIOS 不作为仓库内容上传。本仓库公开的是源码、补丁、构建入口和脱敏结果；公开数据的加总和来源 hash 可用 `python3 evidence/verify.py` 核对。
+原始 Apple 函数字节、完整代码页、固件、VBIOS、私人 SMBIOS 和原始日志不作为仓库内容上传。本仓库公开的是源码、补丁、构建入口和脱敏结果；公开数据可用 `evidence/verify.py` 核对。

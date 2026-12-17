@@ -2,101 +2,64 @@
 
 [简体中文](validation.zh-CN.md) · [Back to project overview](../README.en.md)
 
-As of **2026-11-11**, candidate 23 booted on the RedmiBook Pro 14 2022 and passed basic compute, rendering, and large-texture sample checks. The user reported less severe stutter, but Safari stutter has not been accepted as fixed. Desktop FPS was not measured.
+As of **2026-12-17**, the RedmiBook runs **candidate 32 `VTrimZeroFloor`** (Tahoe GPU binary SHA-256 `f393f9d094f3457cb27a9f1a3453eb92e0457dccc3aaaf64ecfe079be462ed0b`) on macOS Tahoe **26.7.2 / 25G332** with SMBIOS `MacPro7,1`. The current target is **4K video playback**; 4K works, while 8K stress remains unresolved. This record separates real-device observations, offline build/focused checks, and untested scope.
 
-This repository contains the current candidate source, its upstream patch, build scripts, and standalone Metal tools. Historical real-device records are available as [sanitized JSON](../evidence/README.en.md). The public tools' Apple M4 control run is recorded separately from the RedmiBook results.
-
-## Tested environment
+## Current tested environment
 
 | Area | Environment |
 |---|---|
 | Device | RedmiBook Pro 14 2022, Ryzen 7 6800H / Radeon 680M |
-| OS | Initial Sequoia 15.8.1 / 24H32; current Tahoe 26.7.2 / 25G332 |
+| OS | macOS Tahoe 26.7.2 / 25G332 |
 | SMBIOS | MacPro7,1 |
-| VRAM | 512 MiB fixed VRAM, 256 MiB CPU-visible aperture; Metal reports `hasUnifiedMemory=false` |
+| VRAM | 2 GiB selected through the P1111 BIOS UMA menu; earlier 512 MiB results are historical |
 | Internal display | 2560 × 1600, 1280 × 800 HiDPI, 120 Hz |
-| Candidate 23 | `-rmballoclow` and `-rmballocboth` enabled; render command staging retained; hardware video disabled |
+| Wi-Fi | Native AirPort_RTW89 0.7.1 (separate from this repository) |
+| Candidate 32 | `-rmbmmadm -rmbvcn -rmbshared8g`, with `-rmbcmdstaging`, `-rmballoclow`, `-rmballocboth` and others; `vtrim` pressure floor 0 MB |
+| Video | Hardware decode enabled; 4K playback works; the system AV1 plug-in is installed separately and is not in this repository |
 
-120 Hz describes the display mode, not a steady desktop rate of 120 FPS. Both ranges belong to the same fixed VRAM space. The ordinary-free and fixed-free ledgers also cover the same addresses and cannot be added as extra VRAM.
+120 Hz is the display mode, not a guaranteed 120 FPS desktop rate. Sleep/wake (especially on battery), external displays, 8K stress, sustained H.264 encoding and other 680M machines have not been accepted.
 
-In the initial Sequoia run, device ID spoofing was active, but Apple's Navi 23 support table rejected revision `02`, and native initialization returned 1. Mapping `02 → c7` in PCI configuration reads while preserving the other bits allowed initialization to return 0 and the graphics stack to take over the internal display. Tahoe uses a separate local GPU port and matching patches. It booted and passed basic Metal checks on the listed build; other machines and older systems were not regression-tested.
+## Candidate 32 source and build checks
 
-## Candidate 23 correctness checks
+Data is in [candidate32-20261216.json](../evidence/candidate32-20261216.json). Relative to the 2026-11-27 baseline and candidate 31, the public snapshot has seven modified files (`disklog.cpp`, `display.cpp`, `firmware.cpp`, `kern_start.cpp`, `probe.cpp`, `rmb.hpp`, `smu.cpp`) and three added sources (`sentinel.cpp`, `vcnctl.cpp`, `vtrim.cpp`), plus `M8-PROVENANCE.md` and `shared_budget.hpp`. The generated `command_staging.hpp` comes from local Apple function bytes and is not published.
 
-These results followed one real reboot into candidate 23. See [candidate23-20261111.json](../evidence/candidate23-20261111.json).
-
-| Check | Real-device result |
+| Check | Result |
 |---|---|
-| Metal compute | 1,024 correct values |
-| Metal rendering | All 1,024 pixels of a 32 × 32 image checked successfully |
-| Render command writer | Full 1,294 bytes matched the validated replacement |
-| Large private textures | 1 / 3 / 6 private 2182 × 1394 RGBA16Float textures; three readback cycles per stage; 480 correct pixel samples |
-| Window operations | 15 five-application activations and 6 Finder / Safari activations; foreground and main-window visibility checked |
-| GPU recovery count | 0 during texture and window checks |
+| Public source export | 33 files match `source-lock.json`; `evidence/verify.py` also checks these hashes |
+| Independent compile and link | `scripts/build_rembrandt.py` compiles 19 C++ units (including `sentinel`, `vcnctl`, `vtrim`), `info.c`, `fw.s` and `plugin_start.cpp` into the x86_64 kext |
+| Binary | SHA-256 `f393f9d0…`, Mach-O UUID `E684FE0C-57E8-3281-9A8A-04BD6D06BF0E` |
+| Focused test | `test_vcn_vm.cpp` passes under ASan/UBSan (complete table, three bases, layout diagnostics, context2/engine6, bounds and mismatch refusal) |
+| Kernel imports | Nine imports added versus the upstream baseline, none removed, all exported by 25G332 (`imports_not_exported` is empty) |
+| Config validation | `ocvalidate` matches the upstream OpenCore 1.0.5 config and reports only the three pre-existing `HideVerbose` schema warnings |
+| Changed files | Only `RembrandtGfx-Tahoe.kext/Contents/MacOS/RembrandtGfx` changed in the 87-file EFI manifest; `config.plist` matches the upstream config and is outside this public source build |
 
-The texture check sampled pixels rather than checking every texel, and did not reproduce all WindowServer allocation flags. The historical tool used an in-process allocation observer; its binding and page permissions were restored on exit. The public tools retain only compute, rendering, and texture-pattern readback. See the [tool instructions](../tools/README.en.md).
+## Candidate 32 real-device read-only results
 
-## Why combine the ranges
+- At application on 2026-12-17, all 87 EFI files passed SHA-256 checks; build 25G332 was kept, the internal ESP was not written, and NVRAM was not reset. Boot logs confirmed the sentinel, VCN on/hooks, `vtrim`, `pressure floor 0 MB` and allocstats markers; `recoveryCount` and `evictionWait` were 0.
+- Short synthetic load and Metal functional probes passed; a 240-cycle VRAM churn probe had no allocation/command/readback failures and `recoveryCount=0`.
+- A read-only health check during 4K playback at 10:31 on 2026-12-17 showed load 0.53/0.91/2.14, no new panic or diagnostic reports, `allocstats` 15 large calls / 0 failures over the last 60 seconds, `recovery 0 / wait 0`, and working `en0` networking.
+- These are short/read-only observations. Desktop FPS was not measured, and subjective stutter is not established as completely solved; lock-screen aerial wallpapers and similar high-pressure scenarios are outside the current 4K target.
 
-Successful native allocations keep their result. Retry occurs only after native failure with the existing `-rmballoclow` gate enabled. Candidate 23 adds `-rmballocboth` to select native type 2 across the full range. Removing the new flag retains candidate 22's type 0 lower-range retry. Both paths use native block size, alignment, descriptors, and fragment parsing.
+## Candidate 32 mechanisms
 
-The device produced 102 throttled retry records, all type 2. Nine were from WindowServer, including four successful retries. One request had these byte counts:
+- **M8 video-memory access**: with `-rmbmmadm` on Darwin 25 and existing `-rmbvcnprep`, the ADM control bit is set after MMHUB init and after decode commands. It references the pinned youngminz/m8-hackintosh commit and retains GPL-2.0 attribution (see `src/RembrandtGfx/M8-PROVENANCE.md`).
+- **Reliability**: the NVRAM safe-boot sentinel `rmbgfx-safe` (cleared after 60 seconds) guards recovery from abnormal boots; online VCN mode with the `-rmbvcnguard` guard; SMU mailbox hardening and VCN/JPEG power hooks; `doGPUPanic` suppression; and disklog tail backup before 32 MB truncation.
+- **`vtrim` reclaim**: reclaims orphaned VRAM once graphics views are gone. Candidate 32 sets the pressure floor to 0 MB and allows `orphan` to reach 0 under pressure; logs record passes, reclaimed size, lock hold, busy/skipped counters and more. Candidates 27–31 validated early start, hopeless-retry skip, `allocstats` diagnostics and the pressure floor; candidate 32 is the deployed baseline.
+- **Shared budget (`-rmbshared8g`)**: pairs with the M8 and 2 GiB UMA path to coordinate the system-memory budget with VRAM reclaim; it is not Apple plug-in code in this repository.
 
-| Original request | Block-rounded | Lower usable | Upper usable | Combined usable | Final return |
-|---:|---:|---:|---:|---:|---|
-| 790,528 | 851,968 | 720,896 | 131,072 | 851,968 | 1, success |
+## Limits and untested scope
 
-Neither range was sufficient alone; the sum was exactly sufficient, and the real allocation returned success. The request was not linked to its later pixels resource by resource. The 480 texture samples are a separate check. This run captured no final retry sample for a WindowServer request of at least 16 MiB.
+- **8K**: YouTube 8K stress still logs failed 49.8 MB VTDecoder requests (a 7680×4320 NV12 output buffer) and `hopeless` records. UMA 2 GiB substantially reduced pressure but does not solve 8K. Optional candidate 34 (4 KiB retry for fragmented 64 KiB failures) is prepared locally only and has not been applied.
+- **Encoding**: historical candidate 18 H.264 1080p encoding caused GPU recovery and a frozen desktop and was withdrawn. After M8/power hooks, short hardware decode/encode probes passed, but sustained and 4K encoding remain unaccepted.
+- **Sleep/wake**: AC and battery sleep policy is set (AC `sleep=0`, battery `sleep=1`), but battery sleep/wake networking has not been tested; external displays are out of scope.
+- **AV1 plug-in**: the mounted `AV1AMDDecoder` is deployed separately. An optional reference-reclaim version is a local offline evaluation only, not applied and not in this repository.
 
-Throttled records cannot establish an overall success rate. Native `large-fail` / `AMD ERROR` messages precede retry and do not directly establish a final rendering failure.
+## History: candidate 23 (2026-11-11)
 
-## Window operations and user feedback
+Candidate 23 belongs to the fixed 512 MiB era: PCI revision normalisation, Tahoe entry adaptation, render command staging and two-range allocation passed basic compute, rendering, texture-sample and window checks (1,024 compute values, 1,024 rendered pixels, 480 large-texture samples). Hardware video was disabled then; the withdrawn candidate 18 H.264 1080p failure remains recorded in [vcn-withdrawn-20261110.json](../evidence/vcn-withdrawn-20261110.json). Sanitized candidate 23 data is in [candidate23-20261111.json](../evidence/candidate23-20261111.json), and render-staging data is in [render-command-staging-20261110.json](../evidence/render-command-staging-20261110.json). Detailed window and microbenchmark notes remain in git history. Candidate 26 and later re-enabled hardware decode and moved to UMA 2 GiB, so the old blanket "hardware video remains disabled" statement no longer applies.
 
-| Round | Candidate | Duration, seconds | WindowServer CPU increase, seconds | Cumulative whole-GPU reclaim wait, milliseconds |
-|---|---:|---:|---:|---:|
-| Five applications, 15 activations | 22 | 27.176 | 16.06 | 136.022 |
-| Five applications, 15 activations | 23 | 27.533 | 15.62 | 131.693 |
-| Finder / Safari, 6 activations | 22 | 13.071 | 7.04 | 264.221 |
-| Finder / Safari, 6 activations | 23 | 13.225 | 7.34 | 68.067 |
+## Build, focused checks and public scope
 
-These are cumulative phase counters, not frame times. Warm-up, pages, and checks differed between boots. Candidate 22's five-application round checked only foreground state; candidate 23 added main-window checks. The runs were not a strict A/B test and establish no FPS or percentage improvement. Candidate 23 used `CLOCK_UPTIME_RAW`, checked against `mach_absolute_time`.
+`tests/check_export.py` checks the 33 public files against [source-lock.json](../source-lock.json) and checks the generated header when `--generated-header` is supplied. `python3 evidence/verify.py` checks historical arithmetic, candidate 32 public source hashes and tool source hashes. Public tool and Apple M4 control records are in [tool-control-20261111.json](../evidence/tool-control-20261111.json) and [tool-source-provenance.json](../evidence/tool-source-provenance.json).
 
-The user described it as seemingly smoother, with less severe stutter. This is uncertain, partial subjective improvement. Allocation has not been established as the only cause of remaining stutter.
-
-## Render command staging
-
-The replacement generates the original commands in ordinary stack memory, then copies them with AVX. Its code remains 1,294 bytes long and adds 4,104 temporary stack bytes. Two hardware feature states and viewport and clip counts from 0–16 produced 578 equivalence cases. Return offsets, the entire destination, and the trailing canary matched.
-
-| Single-function writes to the same unsubmitted command resource | Mean time |
-|---|---:|
-| Original, before replacement | 33.107 µs |
-| Replacement | 9.389 µs |
-| Original, restored | 33.097 µs |
-
-The microbenchmark submitted no GPU commands. A separate real-device offscreen original—replacement—restored-original check used three phases and three workloads per phase, each with 24 measured and 4 warm-up frames. All 2,304 pixel samples passed, with a GPU recovery count of 0. Encoding timings improved; GPU execution showed no consistent proportional improvement. Batch and render data are in [render-command-staging-20261110.json](../evidence/render-command-staging-20261110.json).
-
-The user reported no Stage Manager improvement. These results do not establish a desktop stutter fix. Candidate 23 retains this replacement, but later subjective changes cannot be attributed to it alone.
-
-## Hardware video failure and withdrawal
-
-After login, candidate 18 passed a 320 × 240 single-frame HEVC hardware encode/decode check. Its first H.264 1080p encode did not complete. GPU recovery reports pointed to `VCN0EncLLQ`, and the user confirmed a frozen desktop. HEVC 1080p was not run. The candidate was withdrawn; hardware video remains disabled. See [vcn-withdrawn-20261110.json](../evidence/vcn-withdrawn-20261110.json).
-
-Code analysis confirmed video cleanup holding the accelerator lock while waiting for an unfinished queue, with WindowServer resource creation waiting for the same lock. This explains the path that blocked the desktop. The final encoding failure cause remains unknown, and a cyclic deadlock has not been established.
-
-## Build, focused checks, and remaining validation
-
-| Scope | Result |
-|---|---|
-| Independent public candidate 23 build | `scripts/build_rembrandt.py` compiled and linked x86_64; the executable has the same SHA-256 as the original candidate 23 |
-| Current source export checks | All 28 files match `source-lock.json`; the complete generated header matches candidate 23; the existing 214-register remapper test passed under ASan / UBSan |
-| Historical focused checks and offline replay | Native symbols, production ABI, synthetic allocation, and release passed; 6,512 page fragments checked; oversized failure rolled back |
-| Public Metal tools | arm64 / x86_64 compilation passed; the arm64 run on Apple M4 checked 1,024 compute values, 1,024 rendered pixels, and 480 texture samples; the x86_64 slice was not executed |
-| Upstream full suite / complete machine acceptance | Not run |
-| Candidate 23 sustained workload, sleep/wake, external display | Not tested |
-| Real candidate 23 → 22 restoration | Not executed this run; candidate 22 materials, manifests, and entry points checked |
-
-The independently built executable's SHA-256 is `5f7513e9893cfb5c60a4c91b400eb7d7f359ab4c1d8c2b670bca2eb9951cdb1c`. Firmware and original Metal function bytes are supplied locally. See [source-lock.json](../source-lock.json) for the source manifest and [check_export.py](../tests/check_export.py) for the focused checks. Preparing this publication did not install this build or perform a new RedmiBook boot or real-device test.
-
-Offline replay uses native machine code and synthetic free-space layouts. It does not prove real GPU page tables or WindowServer rendering. Apple M4 establishes only tool compilation and correctness on the control machine; it does not extend RedmiBook acceptance. See [tool-control-20261111.json](../evidence/tool-control-20261111.json).
-
-Original Apple function bytes, full code pages, firmware, and VBIOS are excluded from repository uploads. The published content is source, patches, build entry points, and sanitized results. Run `python3 evidence/verify.py` to check public totals and source hashes.
+Original Apple function bytes, full code pages, firmware, VBIOS, private SMBIOS and raw logs are excluded from repository uploads. This repository publishes source, patches, build entry points and sanitized results; check public data with `evidence/verify.py`.

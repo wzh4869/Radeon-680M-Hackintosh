@@ -1,6 +1,6 @@
 # 从源码构建
 
-这套命令构建候选 23 的 x86_64 `RembrandtGfx.kext`。需要你自己的 Tahoe **25G332 x86_64h** 系统缓存和匹配的 AMD yellow_carp 固件。脚本不安装或加载驱动。
+这套命令构建候选 32 的 x86_64 `RembrandtGfx.kext`。需要你自己的 Tahoe **25G332 x86_64h** 系统缓存和匹配的 AMD yellow_carp 固件。脚本不安装或加载驱动。
 
 ## 1. 准备仓库和工具
 
@@ -102,7 +102,7 @@ python3 scripts/build_rembrandt.py \
   --metal-function build/private/metal-input/render-writer-original.bin
 ```
 
-第一次运行会从 GitHub 下载锁定提交的 MacKernelSDK 和 Lilu，校验归档 SHA-256 后保存到 `build/dependencies/`。它先在本机生成 `command_staging.hpp`，再编译和链接 x86_64 kext。不会依赖旧候选目录。
+第一次运行会从 GitHub 下载锁定提交的 MacKernelSDK 和 Lilu，校验归档 SHA-256 后保存到 `build/dependencies/`。它先在本机生成 `command_staging.hpp`，再把 19 个 C++ 源文件（含 `sentinel`、`vcnctl`、`vtrim`）连同 `info.c`、`fw.s` 和 Lilu 的 `plugin_start.cpp` 编译链接为 x86_64 kext。不会依赖旧候选目录。
 
 输出：
 
@@ -122,7 +122,7 @@ python3 tests/check_export.py \
   --generated-header build/RembrandtGfx/generated/command_staging.hpp
 ```
 
-这会核对 28 个公开源码文件和完整生成头文件的哈希，并运行现有 VCN 寄存器映射测试。源码哈希检查用于核对公开的候选 23 快照；修改源码后，这项检查应报告差异。
+这会核对 33 个公开文件和完整生成头文件的哈希，并运行现有 VCN 寄存器映射测试。源码哈希检查用于核对公开的候选 32 快照（含 M8-PROVENANCE.md）；修改源码后，这项检查应报告差异。
 
 如需比较已有候选的内核导入，重新构建时加入：
 
@@ -133,4 +133,4 @@ python3 scripts/build_rembrandt.py \
   --reference-binary /path/to/RembrandtGfx.kext/Contents/MacOS/RembrandtGfx
 ```
 
-`build-manifest.json` 会记录新增和移除的导入。编译、哈希及映射测试通过，不代表驱动已经在你的机器上运行，也不代表硬件视频解码可用。实机范围见[验证记录](validation.zh-CN.md)。
+`build-manifest.json` 会记录新增和移除的导入。编译、哈希及映射测试通过，不代表驱动已经在你的机器上运行，也不代表硬件视频编解码在所有场景可用；本机 4K 解码验收不代表编码、8K 或其他机型。实机范围见[验证记录](validation.zh-CN.md)。

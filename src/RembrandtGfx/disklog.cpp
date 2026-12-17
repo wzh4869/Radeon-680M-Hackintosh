@@ -25,6 +25,11 @@ MsgBuf **gMsgbufp;
 
 constexpr off_t MaxLog = 32 << 20;
 constexpr const char *LogPath = "/private/var/log/rmb-msgbuf.log";
+// 660m-Metal: a 3 h boot froze (GPU hang) and the restart past MaxLog wiped the only record of its
+// last minutes. Before restarting, the end of the previous file goes to PrevPath (768 KB ≈ the last
+// minutes at this machine's log rate).
+constexpr int PrevKeep = 768 << 10;
+constexpr const char *PrevPath = "/private/var/log/rmb-msgbuf.prev.log";
 
 // Stall detector (bare metal: an NVMe write timeout froze all disk I/O, the kernel kept running
 // but nothing after it reached the file). gBusyAt = mach time a write+flush started (0 = idle),
@@ -56,6 +61,46 @@ void put(vnode_t vp, vfs_context_t ctx, off_t &off, const char *p, int len) {
 	if (!vn_rdwr(UIO_WRITE, vp, const_cast<char *>(p), len, off, UIO_SYSSPACE, IO_UNIT | IO_NOAUTH,
 		vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx)))
 		off += len - resid;
+}
+
+// Copy the last PrevKeep bytes of LogPath (size bytes long), from a whole line on, to PrevPath.
+// Runs before LogPath is truncated, so a hang in here loses nothing.
+void savePrevTail(vfs_context_t ctx, off_t size) {
+	off_t from = size > PrevKeep ? size - PrevKeep : 0;
+	int len = static_cast<int>(size - from);
+	char *buf = len > 0 ? static_cast<char *>(IOMalloc(static_cast<vm_size_t>(len))) : nullptr;
+	if (!buf)
+		return;
+	vnode_t src = nullptr, dst = nullptr;
+	int resid = 0;
+	if (!vnode_open(LogPath, FREAD, 0, 0, &src, ctx)) {
+		if (vn_rdwr(UIO_READ, src, buf, len, from, UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid,
+				vfs_context_proc(ctx)))
+			resid = len;
+		vnode_close(src, FREAD, ctx);
+	} else {
+		resid = len;
+	}
+	int got = len - resid, s = 0;
+	if (from)
+		while (s < got && buf[s++] != '\n') {
+		}
+	if (got > s && !vnode_open(PrevPath, O_CREAT | FWRITE, 0644, 0, &dst, ctx)) {
+		struct vnode_attr va;
+		VATTR_INIT(&va);
+		VATTR_SET(&va, va_data_size, 0);
+		vnode_setattr(dst, &va, ctx);
+		char hdr[128];
+		int h = snprintf(hdr, sizeof(hdr), "======== disklog: end of the previous boot (last %d of %lld KB) ========\n",
+			(got - s) >> 10, static_cast<long long>(size >> 10));
+		off_t o = 0;
+		put(dst, ctx, o, hdr, h < static_cast<int>(sizeof(hdr)) ? h : static_cast<int>(sizeof(hdr)) - 1);
+		put(dst, ctx, o, buf + s, got - s);
+		VNOP_FSYNC(dst, MNT_WAIT, ctx);
+		VNOP_IOCTL(dst, F_FULLFSYNC, nullptr, 0, ctx);
+		vnode_close(dst, FWRITE, ctx);
+	}
+	IOFree(buf, static_cast<vm_size_t>(len));
 }
 
 void diskLogThread(void *, wait_result_t) {
@@ -111,6 +156,7 @@ void diskLogThread(void *, wait_result_t) {
 			VATTR_WANTED(&va, va_data_size);
 			off = vnode_getattr(vp, &va, ctx) ? MaxLog + 1 : va.va_data_size;
 			if (off > MaxLog) {
+				savePrevTail(ctx, off);
 				off = 0;
 				VATTR_INIT(&va);
 				VATTR_SET(&va, va_data_size, 0);
@@ -171,6 +217,53 @@ char gKeep[2000];
 int gKeepLen;
 
 }  // namespace
+
+bool rmbFileRead(const char *path, char *buf, size_t n, int64_t *mtime) {
+	if (buf && n)
+		buf[0] = 0;
+	vfs_context_t ctx = vfs_context_create(nullptr);
+	vnode_t vp = nullptr;
+	if (vnode_open(path, FREAD, 0, 0, &vp, ctx)) {
+		vfs_context_rele(ctx);
+		return false;
+	}
+	if (mtime) {
+		struct vnode_attr va;
+		VATTR_INIT(&va);
+		VATTR_WANTED(&va, va_modify_time);
+		*mtime = vnode_getattr(vp, &va, ctx) ? 0 : va.va_modify_time.tv_sec;
+	}
+	if (buf && n > 1) {
+		int resid = 0;
+		if (!vn_rdwr(UIO_READ, vp, buf, static_cast<int>(n - 1), 0, UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx),
+				&resid, vfs_context_proc(ctx)))
+			buf[n - 1 - resid] = 0;
+	}
+	vnode_close(vp, FREAD, ctx);
+	vfs_context_rele(ctx);
+	return true;
+}
+
+bool rmbFileWrite(const char *path, const char *s) {
+	vfs_context_t ctx = vfs_context_create(nullptr);
+	vnode_t vp = nullptr;
+	if (vnode_open(path, O_CREAT | FWRITE, 0644, 0, &vp, ctx)) {
+		vfs_context_rele(ctx);
+		return false;
+	}
+	struct vnode_attr va;
+	VATTR_INIT(&va);
+	VATTR_SET(&va, va_data_size, 0);
+	int e = vnode_setattr(vp, &va, ctx), resid = 0;
+	if (!e)
+		e = vn_rdwr(UIO_WRITE, vp, const_cast<char *>(s), static_cast<int>(strlen(s)), 0, UIO_SYSSPACE,
+			IO_UNIT | IO_NOAUTH, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+	VNOP_FSYNC(vp, MNT_WAIT, ctx);
+	VNOP_IOCTL(vp, F_FULLFSYNC, nullptr, 0, ctx);
+	vnode_close(vp, FWRITE, ctx);
+	vfs_context_rele(ctx);
+	return !e && !resid;
+}
 
 void panicKeep(const char *fmt, ...) {
 	char line[800];
